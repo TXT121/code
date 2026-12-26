@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+"http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zzyl.nursing.mapper.RoomMapper">
+    
+    <resultMap type="Room" id="RoomResult">
+        <result property="id"    column="id"    />
+        <result property="code"    column="code"    />
+        <result property="sort"    column="sort"    />
+        <result property="typeName"    column="type_name"    />
+        <result property="floorId"    column="floor_id"    />
+        <result property="createTime"    column="create_time"    />
+        <result property="updateTime"    column="update_time"    />
+        <result property="isDeleted"    column="is_deleted"    />
+        <result property="createBy"    column="create_by"    />
+        <result property="updateBy"    column="update_by"    />
+        <result property="remark"    column="remark"    />
+    </resultMap>
+
+    <sql id="selectRoomVo">
+        select id, code, sort, type_name, floor_id, create_time, update_time, is_deleted, create_by, update_by, remark from room
+    </sql>
+
+    <select id="selectRoomList" parameterType="Room" resultMap="RoomResult">
+        <include refid="selectRoomVo"/>
+        <where>  
+            <if test="code != null  and code != ''"> and code = #{code}</if>
+            <if test="sort != null "> and sort = #{sort}</if>
+            <if test="typeName != null  and typeName != ''"> and type_name like concat('%', #{typeName}, '%')</if>
+            <if test="floorId != null "> and floor_id = #{floorId}</if>
+            <if test="isDeleted != null "> and is_deleted = #{isDeleted}</if>
+        </where>
+    </select>
+    
+    <select id="selectRoomById" parameterType="Long" resultMap="RoomResult">
+        <include refid="selectRoomVo"/>
+        where id = #{id}
+    </select>
+
+
+    <resultMap id="roomVoResultMap" type="com.zzyl.nursing.vo.RoomVo">
+        <id property="id" column="id"/>
+        <result property="code" column="code"/>
+        <result property="typeName" column="type_name"/>
+        <result property="floorId" column="floor_id"/>
+        <result property="floorName" column="fname"/>
+        <result property="deviceCount" column="device_count"/>
+    </resultMap>
+
+    <select id="selectByFloorId" resultMap="roomVoResultMap">
+        select r.*,
+               f.name as fname,
+               (select count(1) from device d where d.binding_location = r.id and d.location_type = 1) as device_count
+        from room r
+                 left join floor f on f.id = r.floor_id
+        where r.floor_id = #{floorId}
+        order by r.sort, r.create_time desc
+    </select>
+
+    <select id="getRoomById" resultType="com.zzyl.nursing.vo.RoomVo">
+        select f.name floorName, f.id floorId, r.id roomId, r.code, r.type_name as typeName,
+               (select count(1) from device d where d.binding_location = r.id and d.location_type = 1) as deviceCount
+        from floor f
+                 left join room r on f.id = r.floor_id
+        where r.id = #{id}
+    </select>
+    <resultMap id="roomVoDeviceByFloorIdResultMap" type="com.zzyl.nursing.vo.RoomVo">
+        <id column="id" property="id"></id>
+        <result column="code" property="code"></result>
+        <collection property="deviceVos" ofType="com.zzyl.nursing.vo.DeviceInfo">
+            <id column="did" property="id"/>
+            <result column="iot_id" property="iotId"></result>
+            <result column="device_name" property="deviceName"></result>
+            <result column="product_key" property="productKey"></result>
+            <result column="product_name" property="productName"></result>
+        </collection>
+    </resultMap>
+    <select id="getRoomsWithDeviceByFloorId" resultMap="roomVoDeviceByFloorIdResultMap" >
+        select r.id ,
+               r.code,
+               d.id did ,
+               d.iot_id ,
+               d.device_name,
+               d.product_key,
+               d.product_name
+        from room r
+                    left join device d on d.binding_location = r.id and d.location_type = 1 and d.physical_location_type = 1
+        where r.floor_id = #{floorId} and d.id is not null
+    </select>
+
+
+    <insert id="insertRoom" parameterType="Room" useGeneratedKeys="true" keyProperty="id">
+        insert into room
+        <trim prefix="(" suffix=")" suffixOverrides=",">
+            <if test="code != null">code,</if>
+            <if test="sort != null">sort,</if>
+            <if test="typeName != null">type_name,</if>
+            <if test="floorId != null">floor_id,</if>
+            <if test="createTime != null">create_time,</if>
+            <if test="updateTime != null">update_time,</if>
+            <if test="isDeleted != null">is_deleted,</if>
+            <if test="createBy != null">create_by,</if>
+            <if test="updateBy != null">update_by,</if>
+            <if test="remark != null">remark,</if>
+         </trim>
+        <trim prefix="values (" suffix=")" suffixOverrides=",">
+            <if test="code != null">#{code},</if>
+            <if test="sort != null">#{sort},</if>
+            <if test="typeName != null">#{typeName},</if>
+            <if test="floorId != null">#{floorId},</if>
+            <if test="createTime != null">#{createTime},</if>
+            <if test="updateTime != null">#{updateTime},</if>
+            <if test="isDeleted != null">#{isDeleted},</if>
+            <if test="createBy != null">#{createBy},</if>
+            <if test="updateBy != null">#{updateBy},</if>
+            <if test="remark != null">#{remark},</if>
+         </trim>
+    </insert>
+
+    <update id="updateRoom" parameterType="Room">
+        update room
+        <trim prefix="SET" suffixOverrides=",">
+            <if test="code != null">code = #{code},</if>
+            <if test="sort != null">sort = #{sort},</if>
+            <if test="typeName != null">type_name = #{typeName},</if>
+            <if test="floorId != null">floor_id = #{floorId},</if>
+            <if test="createTime != null">create_time = #{createTime},</if>
+            <if test="updateTime != null">update_time = #{updateTime},</if>
+            <if test="isDeleted != null">is_deleted = #{isDeleted},</if>
+            <if test="createBy != null">create_by = #{createBy},</if>
+            <if test="updateBy != null">update_by = #{updateBy},</if>
+            <if test="remark != null">remark = #{remark},</if>
+        </trim>
+        where id = #{id}
+    </update>
+
+    <delete id="deleteRoomById" parameterType="Long">
+        delete from room where id = #{id}
+    </delete>
+
+    <delete id="deleteRoomByIds" parameterType="String">
+        delete from room where id in 
+        <foreach item="id" collection="array" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </delete>
+</mapper>

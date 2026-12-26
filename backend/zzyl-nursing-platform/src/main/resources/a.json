@@ -1,0 +1,39 @@
+{
+  "total": 189,
+  "rows": [
+    {
+      "createTime": "2024-09-27 23:08:17",
+      "id": 175,
+      "nursingId": "102,103",
+      "projectId": 6,
+      "projectName": "洗头",
+      "elderId": 2,
+      "elderName": "关羽",
+      "bedNumber": "101-2",
+      "estimatedServerTime": "2024-09-27 08:00:00",
+      "status": 1,
+      "nursingName": [
+        "小青",
+        "小白"
+      ]
+    },
+    {
+      "createTime": "2024-09-27 23:08:17",
+      "id": 163,
+      "nursingId": "102,103",
+      "projectId": 4,
+      "projectName": "助餐",
+      "elderId": 2,
+      "elderName": "关羽",
+      "bedNumber": "101-2",
+      "estimatedServerTime": "2024-09-27 08:00:00",
+      "status": 1,
+      "nursingName": [
+        "小青",
+        "小白"
+      ]
+    }
+  ],
+  "code": 200,
+  "msg": "请求成功"
+}

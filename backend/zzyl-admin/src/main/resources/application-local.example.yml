@@ -1,0 +1,42 @@
+# 复制本文件为 application-local.yml 后填入你自己的本机配置
+# application-local.yml 已被 .gitignore 忽略，不会提交到 Git 仓库
+
+spring:
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      password: YOUR_REDIS_PASSWORD
+  datasource:
+    druid:
+      master:
+        url: jdbc:mysql://127.0.0.1:3306/ry-zzyl?useUnicode=true&characterEncoding=utf8&zeroDateTimeBehavior=convertToNull&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&serverTimezone=GMT%2B8
+        username: root
+        password: YOUR_MYSQL_PASSWORD
+      statViewServlet:
+        login-username: admin
+        login-password: YOUR_DRUID_PASSWORD
+
+# JWT 签名密钥（建议改为足够长度的随机字符串）
+token:
+  secret: YOUR_JWT_SECRET_KEY
+
+# 中国移动 OneNET Studio OpenAPI 双向桥接（关闭则仅使用 /iot/onenet/notify 接口接收上报）
+onenet:
+  enabled: false
+  api-base-url: https://iot-api.heclouds.com
+  product-id: YOUR_ONENET_PRODUCT_ID
+  product-access-key: YOUR_ONENET_PRODUCT_ACCESS_KEY
+  device-name: ENV-STM32-A302
+  iot-id: onenet-a302-001
+  poll-interval-ms: 5000
+
+# 可选：接入 OpenAI 兼容大模型（留空或 enabled=false 时自动降级至 GB/T 18883 专家规则引擎）
+ai:
+  env-diagnosis:
+    enabled: false
+    provider: deepseek-compatible
+    base-url: https://api.deepseek.com/v1/chat/completions
+    api-key: YOUR_LLM_API_KEY
+    model: deepseek-chat
+    timeout-seconds: 8

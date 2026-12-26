@@ -1,0 +1,112 @@
+services:
+  env-mysql:
+    image: mysql:8.0
+    container_name: env-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-change_me_mysql_password}
+      MYSQL_DATABASE: ry-zzyl
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+      - --max_connections=300
+    ports:
+      - "3306:3306"
+    volumes:
+      - env-mysql-data:/var/lib/mysql
+      - ./sql/ry-zzyl-base.sql:/docker-entrypoint-initdb.d/01_base.sql:ro
+      - ./sql/stage1_clean_elder_menus_and_jobs.sql:/docker-entrypoint-initdb.d/02_stage1_clean.sql:ro
+      - ./sql/stage2_env_monitor_schema_and_seed.sql:/docker-entrypoint-initdb.d/03_stage2_schema.sql:ro
+      - ./sql/stage4_alert_engine_schema_and_seed.sql:/docker-entrypoint-initdb.d/04_stage4_alert.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - env-net
+
+  env-redis:
+    image: redis:7.2-alpine
+    container_name: env-redis
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-change_me_redis_password}", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - env-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-change_me_redis_password}", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks:
+      - env-net
+
+  env-backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: env-backend
+    restart: unless-stopped
+    depends_on:
+      env-mysql:
+        condition: service_healthy
+      env-redis:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8080
+      DB_URL: jdbc:mysql://env-mysql:3306/ry-zzyl?useUnicode=true&characterEncoding=utf8&zeroDateTimeBehavior=convertToNull&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&serverTimezone=GMT%2B8
+      DB_USERNAME: root
+      DB_PASSWORD: ${DB_PASSWORD:-change_me_mysql_password}
+      REDIS_HOST: env-redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-change_me_redis_password}
+      TOKEN_SECRET: ${TOKEN_SECRET:-change_me_jwt_secret}
+      OSS_ENABLED: ${OSS_ENABLED:-false}
+      WECHAT_MOCK_LOGIN: ${WECHAT_MOCK_LOGIN:-true}
+      WECHAT_APP_ID: ${WECHAT_APP_ID:-}
+      WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:-}
+      ONENET_ENABLED: ${ONENET_ENABLED:-false}
+      ONENET_API_BASE_URL: ${ONENET_API_BASE_URL:-https://iot-api.heclouds.com}
+      ONENET_PRODUCT_ID: ${ONENET_PRODUCT_ID:-}
+      ONENET_ACCESS_KEY: ${ONENET_ACCESS_KEY:-}
+      ONENET_DEVICE_NAME: ${ONENET_DEVICE_NAME:-ENV-STM32-A302}
+      ONENET_IOT_ID: ${ONENET_IOT_ID:-onenet-a302-001}
+      ONENET_POLL_INTERVAL_MS: ${ONENET_POLL_INTERVAL_MS:-5000}
+      AI_DIAGNOSIS_ENABLED: ${AI_DIAGNOSIS_ENABLED:-false}
+      AI_PROVIDER: ${AI_PROVIDER:-deepseek-compatible}
+      AI_BASE_URL: ${AI_BASE_URL:-https://api.deepseek.com/v1/chat/completions}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-deepseek-chat}
+    ports:
+      - "8080:8080"
+    volumes:
+      - env-upload-data:/app/uploadPath
+    networks:
+      - env-net
+
+  env-frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: env-frontend
+    restart: unless-stopped
+    depends_on:
+      - env-backend
+    ports:
+      - "80:80"
+    networks:
+      - env-net
+
+volumes:
+  env-mysql-data:
+  env-redis-data:
+  env-upload-data:
+
+networks:
+  env-net:
+    driver: bridge

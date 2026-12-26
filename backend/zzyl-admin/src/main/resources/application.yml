@@ -1,0 +1,6 @@
+# 激活指定的环境
+spring:
+  profiles:
+    active: dev
+  config:
+    import: optional:classpath:application-local.yml
