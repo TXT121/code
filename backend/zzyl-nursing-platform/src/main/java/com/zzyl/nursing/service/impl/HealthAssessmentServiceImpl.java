@@ -720,7 +720,52 @@ public class HealthAssessmentServiceImpl extends ServiceImpl<HealthAssessmentMap
         return removeById(id) ? 1 : 0;
     }
 
-    public record MetricStats(double current, double avg, double max, double min, int samples) {}
+    /**
+     * 单指标时间窗统计对象（使用标准 JavaBean getter 以兼容 Hutool JSONUtil.toJsonStr 序列化；
+     * 避免 JDK record 无 getXxx() 方法导致序列化为空对象 {}）
+     */
+    public static final class MetricStats
+    {
+        private final double current;
+        private final double avg;
+        private final double max;
+        private final double min;
+        private final int samples;
+
+        public MetricStats(double current, double avg, double max, double min, int samples)
+        {
+            this.current = current;
+            this.avg = avg;
+            this.max = max;
+            this.min = min;
+            this.samples = samples;
+        }
+
+        public double getCurrent()
+        {
+            return current;
+        }
+
+        public double getAvg()
+        {
+            return avg;
+        }
+
+        public double getMax()
+        {
+            return max;
+        }
+
+        public double getMin()
+        {
+            return min;
+        }
+
+        public int getSamples()
+        {
+            return samples;
+        }
+    }
 
     private record RuleDiagnosisResult(
             int iaqScore,
