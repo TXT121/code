@@ -37,6 +37,7 @@
         <mybatis-plus-spring-boot.version>3.5.7</mybatis-plus-spring-boot.version>
         <mybatis.version>3.5.16</mybatis.version>
         <jsqlparser.version>4.9</jsqlparser.version>
+        <spring-ai.version>1.0.0</spring-ai.version>
     </properties>
 
     <!-- 依赖声明 -->
@@ -215,6 +216,15 @@
                 <groupId>com.baomidou</groupId>
                 <artifactId>mybatis-plus-annotation</artifactId>
                 <version>${mybatis-plus-spring-boot.version}</version>
+            </dependency>
+
+            <!-- Spring AI BOM -->
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-bom</artifactId>
+                <version>${spring-ai.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
             </dependency>
 
             <!-- 锁定 MyBatis 与 JSqlParser 版本，避免 PageHelper 传递拉入旧版 mybatis 3.5.14 冲突 -->

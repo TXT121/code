@@ -71,4 +71,9 @@ public class CacheConstants
      * 设备离线告警沉默期 TTL key 前缀 (env:alert:offline_silent:{iotId})
      */
     public static final String ENV_OFFLINE_SILENT_PREFIX = "env:alert:offline_silent:";
+
+    /**
+     * Spring AI 环境助手多轮对话记忆 List key 前缀 (env:ai:memory:{sessionId})
+     */
+    public static final String ENV_AI_MEMORY_PREFIX = "env:ai:memory:";
 }
