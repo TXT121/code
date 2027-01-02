@@ -17,11 +17,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * Spring AI 环境助手 Redis 滑窗多轮对话记忆
  * - 使用 Redis List 保存消息，每次追加后 LTRIM 保留最近 10 条（5 轮对话）
  * - 统一设置 30 分钟 TTL，避免长会话撑爆 Redis 与提示词 Token
+ * - 生产入口强制拼接 userId 前缀并校验 sessionId 合法字符，杜绝跨用户会话越权与 Redis Key 注入
  * - Redis 故障时优雅降级为空历史，不阻塞主问答链路
  */
 @Slf4j
@@ -32,16 +34,22 @@ public class EnvAiMemoryStore
     static final int MAX_MESSAGES = 10;
     static final long MEMORY_TTL_MINUTES = 30L;
     private static final int MAX_SINGLE_CONTENT_CHARS = 1200;
+    private static final Pattern SAFE_SESSION_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
 
     private final RedisTemplate<String, String> redisTemplate;
 
     public List<Message> loadHistory(String sessionId)
     {
-        if (!StringUtils.hasText(sessionId))
+        return loadHistory(null, sessionId);
+    }
+
+    public List<Message> loadHistory(Long userId, String sessionId)
+    {
+        String key = buildScopedKey(userId, sessionId);
+        if (key == null)
         {
             return List.of();
         }
-        String key = buildKey(sessionId);
         try
         {
             List<String> rawList = redisTemplate.opsForList().range(key, 0, -1);
@@ -83,11 +91,16 @@ public class EnvAiMemoryStore
 
     public void appendTurn(String sessionId, String userText, String assistantText)
     {
-        if (!StringUtils.hasText(sessionId) || !StringUtils.hasText(userText) || !StringUtils.hasText(assistantText))
+        appendTurn(null, sessionId, userText, assistantText);
+    }
+
+    public void appendTurn(Long userId, String sessionId, String userText, String assistantText)
+    {
+        String key = buildScopedKey(userId, sessionId);
+        if (key == null || !StringUtils.hasText(userText) || !StringUtils.hasText(assistantText))
         {
             return;
         }
-        String key = buildKey(sessionId);
         String userJson = JSONUtil.toJsonStr(Map.of("role", "user", "content", truncate(userText.trim())));
         String assistantJson = JSONUtil.toJsonStr(Map.of("role", "assistant", "content", truncate(assistantText.trim())));
         try
@@ -104,13 +117,19 @@ public class EnvAiMemoryStore
 
     public void clear(String sessionId)
     {
-        if (!StringUtils.hasText(sessionId))
+        clear(null, sessionId);
+    }
+
+    public void clear(Long userId, String sessionId)
+    {
+        String key = buildScopedKey(userId, sessionId);
+        if (key == null)
         {
             return;
         }
         try
         {
-            redisTemplate.delete(buildKey(sessionId));
+            redisTemplate.delete(key);
         }
         catch (Exception ex)
         {
@@ -118,9 +137,28 @@ public class EnvAiMemoryStore
         }
     }
 
+    static boolean isValidSessionId(String sessionId)
+    {
+        return StringUtils.hasText(sessionId) && SAFE_SESSION_ID.matcher(sessionId.trim()).matches();
+    }
+
+    static String buildScopedKey(Long userId, String sessionId)
+    {
+        if (!isValidSessionId(sessionId))
+        {
+            return null;
+        }
+        String cleanSessionId = sessionId.trim();
+        if (userId != null)
+        {
+            return CacheConstants.ENV_AI_MEMORY_PREFIX + "u" + userId + ":" + cleanSessionId;
+        }
+        return CacheConstants.ENV_AI_MEMORY_PREFIX + cleanSessionId;
+    }
+
     static String buildKey(String sessionId)
     {
-        return CacheConstants.ENV_AI_MEMORY_PREFIX + sessionId.trim();
+        return buildScopedKey(null, sessionId);
     }
 
     private String truncate(String text)

@@ -105,6 +105,7 @@ public class EnvDataIngestServiceImpl implements IEnvDataIngestService
     private final AtomicLong receivedRecords = new AtomicLong(0);
     private final AtomicLong flushedRecords = new AtomicLong(0);
     private final AtomicLong flushedBatches = new AtomicLong(0);
+    private final AtomicLong failedBatches = new AtomicLong(0);
     private final AtomicLong rejectedRecords = new AtomicLong(0);
     private final AtomicLong syncPackets = new AtomicLong(0);
     private final AtomicLong lastFlushTimeMs = new AtomicLong(0);
@@ -132,6 +133,14 @@ public class EnvDataIngestServiceImpl implements IEnvDataIngestService
         if (dispatcherThread != null)
         {
             dispatcherThread.interrupt();
+            try
+            {
+                dispatcherThread.join(2000L);
+            }
+            catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+            }
         }
         // 排空缓冲队列中的剩余数据，避免停机丢失
         List<DeviceData> remaining = new ArrayList<>();
@@ -140,19 +149,39 @@ public class EnvDataIngestServiceImpl implements IEnvDataIngestService
         {
             flushBatchNow(remaining, false);
         }
-        flushExecutor.shutdown();
-        try
+        if (flushExecutor != null)
         {
-            if (!flushExecutor.awaitTermination(10, TimeUnit.SECONDS))
+            flushExecutor.shutdown();
+            try
             {
-                log.warn("异步落库线程池 10s 内未完全结束，尝试强制关闭");
+                if (!flushExecutor.awaitTermination(10, TimeUnit.SECONDS))
+                {
+                    log.warn("异步落库线程池 10s 内未完全结束，尝试强制关闭");
+                    flushExecutor.shutdownNow();
+                }
+            }
+            catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
                 flushExecutor.shutdownNow();
             }
         }
-        catch (InterruptedException e)
+        if (alertEvalExecutor != null)
         {
-            Thread.currentThread().interrupt();
-            flushExecutor.shutdownNow();
+            alertEvalExecutor.shutdown();
+            try
+            {
+                if (!alertEvalExecutor.awaitTermination(5, TimeUnit.SECONDS))
+                {
+                    log.warn("实时预警评估线程池 5s 内未完全结束，尝试强制关闭");
+                    alertEvalExecutor.shutdownNow();
+                }
+            }
+            catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+                alertEvalExecutor.shutdownNow();
+            }
         }
     }
 
@@ -255,6 +284,7 @@ public class EnvDataIngestServiceImpl implements IEnvDataIngestService
         metrics.put("receivedRecords", receivedRecords.get());
         metrics.put("flushedRecords", flushedRecords.get());
         metrics.put("flushedBatches", flushedBatches.get());
+        metrics.put("failedBatches", failedBatches.get());
         metrics.put("rejectedRecords", rejectedRecords.get());
         metrics.put("syncPackets", syncPackets.get());
         metrics.put("queueSize", bufferQueue.size());
@@ -458,11 +488,12 @@ public class EnvDataIngestServiceImpl implements IEnvDataIngestService
         }
         catch (Exception e)
         {
+            failedBatches.incrementAndGet();
             log.error("环境遥测批量写库失败, batchSize={}", batch.size(), e);
         }
     }
 
-    private void syncOnlineStatusThrottled(List<DeviceData> batch)
+    void syncOnlineStatusThrottled(List<DeviceData> batch)
     {
         long nowMs = System.currentTimeMillis();
         Set<String> iotIds = new LinkedHashSet<>();
@@ -475,10 +506,17 @@ public class EnvDataIngestServiceImpl implements IEnvDataIngestService
         }
         for (String iotId : iotIds)
         {
-            Long lastSync = lastOnlineDbSyncMap.get(iotId);
-            if (lastSync == null || nowMs - lastSync >= ONLINE_DB_THROTTLE_MS)
+            boolean[] shouldSync = {false};
+            lastOnlineDbSyncMap.compute(iotId, (k, lastSync) -> {
+                if (lastSync == null || nowMs - lastSync >= ONLINE_DB_THROTTLE_MS)
+                {
+                    shouldSync[0] = true;
+                    return nowMs;
+                }
+                return lastSync;
+            });
+            if (shouldSync[0])
             {
-                lastOnlineDbSyncMap.put(iotId, nowMs);
                 deviceMapper.update(
                         null,
                         Wrappers.<Device>lambdaUpdate()

@@ -23,6 +23,7 @@ import com.zzyl.system.mapper.SysUserRoleMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -58,6 +59,17 @@ public class AlertRuleServiceImpl extends ServiceImpl<AlertRuleMapper, AlertRule
     private static final int DEFAULT_MIN_DURATION = 2;
     private static final int DEFAULT_SILENT_MIN = 5;
     private static final long OFFLINE_SILENT_MIN = 10L;
+
+    /**
+     * 原子化滑动时间窗 Lua 脚本：一次 RTT 内完成 ZADD + 裁剪过期样本 + 续期 + ZCARD 统计，消除并发竞态
+     */
+    private static final DefaultRedisScript<Long> SLIDING_WINDOW_SCRIPT = new DefaultRedisScript<>(
+            "redis.call('ZADD', KEYS[1], tonumber(ARGV[1]), ARGV[2]); "
+                    + "redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', tonumber(ARGV[3])); "
+                    + "redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4])); "
+                    + "return redis.call('ZCARD', KEYS[1]);",
+            Long.class
+    );
 
     private final AtomicLong sampleSeq = new AtomicLong(0);
 
@@ -385,11 +397,14 @@ public class AlertRuleServiceImpl extends ServiceImpl<AlertRuleMapper, AlertRule
                 ? (eventMs + ":" + deviceData.getDataValue())
                 : (eventMs + ":" + deviceData.getDataValue() + ":" + sampleSeq.incrementAndGet());
 
-        redisTemplate.opsForZSet().add(winKey, member, (double) eventMs);
-        redisTemplate.opsForZSet().removeRangeByScore(winKey, Double.NEGATIVE_INFINITY, (double) (windowStartMs - 1));
-        redisTemplate.expire(winKey, windowSec + 30L, TimeUnit.SECONDS);
-
-        Long hitCount = redisTemplate.opsForZSet().zCard(winKey);
+        Long hitCount = redisTemplate.execute(
+                SLIDING_WINDOW_SCRIPT,
+                Collections.singletonList(winKey),
+                String.valueOf(eventMs),
+                member,
+                String.valueOf(windowStartMs - 1),
+                String.valueOf(windowSec + 30L)
+        );
         if (hitCount == null || hitCount < minCount)
         {
             log.debug("滑动窗防误报暂存: iotId={}, funcId={}, level={}, value={}, count={}/{} ({}s窗)",
@@ -398,8 +413,12 @@ public class AlertRuleServiceImpl extends ServiceImpl<AlertRuleMapper, AlertRule
             return;
         }
 
-        // 达到持续越限条件：设置沉默期 TTL，清零滑动窗，落库并推送 WebSocket
-        redisTemplate.opsForValue().set(silentKey, "1", silentMinutes, TimeUnit.MINUTES);
+        // 达到持续越限条件：使用 SETNX + TTL 原子抢占沉默期，防止并发线程重复落库与重复推流
+        Boolean acquired = redisTemplate.opsForValue().setIfAbsent(silentKey, "1", silentMinutes, TimeUnit.MINUTES);
+        if (!Boolean.TRUE.equals(acquired))
+        {
+            return;
+        }
         redisTemplate.delete(winKey);
 
         int alertLevel = rule.getAlertLevel() != null ? rule.getAlertLevel() : 1;
@@ -426,7 +445,11 @@ public class AlertRuleServiceImpl extends ServiceImpl<AlertRuleMapper, AlertRule
         {
             return;
         }
-        redisTemplate.opsForValue().set(silentKey, "1", OFFLINE_SILENT_MIN, TimeUnit.MINUTES);
+        Boolean acquired = redisTemplate.opsForValue().setIfAbsent(silentKey, "1", OFFLINE_SILENT_MIN, TimeUnit.MINUTES);
+        if (!Boolean.TRUE.equals(acquired))
+        {
+            return;
+        }
 
         String reason = String.format("【设备离线告警】监测终端 %s（%s）心跳超时 %.1fs（阈值 > %ds），系统已判定离线",
                 device.getDeviceName(),

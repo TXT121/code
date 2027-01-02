@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Spring AI 环境助手服务（支持 SSE 流式打字机输出、@Tool 工具调用、Redis 滑窗多轮记忆与国标轻量 RAG）
+ * Spring AI 环境助手服务（支持 SSE 流式打字机输出、@Tool 工具调用、按用户隔离的 Redis 滑窗多轮记忆与国标轻量 RAG）
  */
 @Slf4j
 @Service
@@ -22,9 +22,12 @@ public class EnvAiAgentService
 {
     private static final long SSE_TIMEOUT_MS = 60_000L;
     private static final int RAG_TOP_K = 3;
+    static final int MAX_QUESTION_CHARS = 1000;
 
     private static final String DISABLED_MESSAGE =
             "当前未启用外部大模型（请检查 application-local.yml 中 ai.env-diagnosis.enabled 与 api-key）";
+    private static final String OVERLONG_MESSAGE =
+            "提问内容过长（最多支持 " + MAX_QUESTION_CHARS + " 个字符），请精简后再试。";
 
     private final Optional<ChatClient> chatClientOptional;
     private final EnvAiTools envAiTools;
@@ -45,19 +48,30 @@ public class EnvAiAgentService
 
     public SseEmitter streamChat(String question)
     {
-        return streamChat(null, question);
+        return streamChat(null, null, question);
+    }
+
+    public SseEmitter streamChat(String sessionId, String question)
+    {
+        return streamChat(null, sessionId, question);
     }
 
     /**
-     * SSE 流式问答：注入 Redis 滑窗多轮记忆与国标 RAG 条文；完整输出结束后（onComplete）才写回 Redis，防止断流污染记忆
+     * SSE 流式问答：按 userId+sessionId 隔离记忆、校验长度上限；完整输出结束后（onComplete）才写回 Redis，防止断流污染记忆
      */
-    public SseEmitter streamChat(String sessionId, String question)
+    public SseEmitter streamChat(Long userId, String sessionId, String question)
     {
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
 
         if (!StringUtils.hasText(question))
         {
             sendOnceAndComplete(emitter, "请输入要咨询的环境监测问题。");
+            return emitter;
+        }
+        String trimmedQuestion = question.trim();
+        if (trimmedQuestion.length() > MAX_QUESTION_CHARS)
+        {
+            sendOnceAndComplete(emitter, OVERLONG_MESSAGE);
             return emitter;
         }
 
@@ -68,8 +82,7 @@ public class EnvAiAgentService
             return emitter;
         }
 
-        String trimmedQuestion = question.trim();
-        List<Message> history = memoryStore.loadHistory(sessionId);
+        List<Message> history = memoryStore.loadHistory(userId, sessionId);
         String userPromptWithRag = augmentUserPromptWithRag(trimmedQuestion);
         StringBuilder assistantReply = new StringBuilder();
 
@@ -108,7 +121,7 @@ public class EnvAiAgentService
                             }
                         },
                         () -> {
-                            memoryStore.appendTurn(sessionId, trimmedQuestion, assistantReply.toString());
+                            memoryStore.appendTurn(userId, sessionId, trimmedQuestion, assistantReply.toString());
                             emitter.complete();
                         }
                 );
@@ -126,25 +139,34 @@ public class EnvAiAgentService
 
     public String chat(String question)
     {
-        return chat(null, question);
+        return chat(null, null, question);
+    }
+
+    public String chat(String sessionId, String question)
+    {
+        return chat(null, sessionId, question);
     }
 
     /**
-     * 同步问答辅助方法（支持多轮记忆与国标 RAG）
+     * 同步问答辅助方法（支持按用户隔离的多轮记忆、长度校验与国标 RAG）
      */
-    public String chat(String sessionId, String question)
+    public String chat(Long userId, String sessionId, String question)
     {
         if (!StringUtils.hasText(question))
         {
             return "请输入要咨询的环境监测问题。";
+        }
+        String trimmedQuestion = question.trim();
+        if (trimmedQuestion.length() > MAX_QUESTION_CHARS)
+        {
+            return OVERLONG_MESSAGE;
         }
         ChatClient chatClient = chatClientOptional.orElse(null);
         if (chatClient == null)
         {
             return DISABLED_MESSAGE;
         }
-        String trimmedQuestion = question.trim();
-        List<Message> history = memoryStore.loadHistory(sessionId);
+        List<Message> history = memoryStore.loadHistory(userId, sessionId);
         String userPromptWithRag = augmentUserPromptWithRag(trimmedQuestion);
 
         String answer = chatClient.prompt()
@@ -154,13 +176,18 @@ public class EnvAiAgentService
                 .call()
                 .content();
 
-        memoryStore.appendTurn(sessionId, trimmedQuestion, answer);
+        memoryStore.appendTurn(userId, sessionId, trimmedQuestion, answer);
         return answer;
     }
 
     public void clearMemory(String sessionId)
     {
-        memoryStore.clear(sessionId);
+        clearMemory(null, sessionId);
+    }
+
+    public void clearMemory(Long userId, String sessionId)
+    {
+        memoryStore.clear(userId, sessionId);
     }
 
     /**

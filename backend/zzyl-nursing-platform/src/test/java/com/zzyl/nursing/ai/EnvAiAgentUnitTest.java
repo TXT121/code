@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -24,6 +25,7 @@ import org.springframework.data.redis.core.RedisTemplate;
 import java.time.LocalDateTime;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,7 +35,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -268,5 +272,35 @@ class EnvAiAgentUnitTest
         assertEquals("noise", noise.id());
         assertEquals("平台告警", noise.thresholdType());
         assertTrue(noise.content().contains("不属于 GB/T 18883-2022"));
+    }
+
+    @Test
+    void memoryStore_isolatesKeyByUserIdAndRejectsIllegalSessionId()
+    {
+        String keyUser1 = EnvAiMemoryStore.buildScopedKey(1001L, "sess-1");
+        String keyUser2 = EnvAiMemoryStore.buildScopedKey(1002L, "sess-1");
+        assertEquals(CacheConstants.ENV_AI_MEMORY_PREFIX + "u1001:sess-1", keyUser1);
+        assertEquals(CacheConstants.ENV_AI_MEMORY_PREFIX + "u1002:sess-1", keyUser2);
+        assertFalse(keyUser1.equals(keyUser2));
+
+        List<Message> illegalHistory = memoryStore.loadHistory(1001L, "../a:b*");
+        assertTrue(illegalHistory.isEmpty());
+        memoryStore.appendTurn(1001L, "../a:b*", "hi", "hello");
+        memoryStore.clear(1001L, "bad session!");
+        verifyNoInteractions(redisTemplate);
+    }
+
+    @Test
+    void agentService_rejectsOverlongQuestionWithoutCallingModel()
+    {
+        ChatClient mockClient = mock(ChatClient.class);
+        EnvAiAgentService agentService = new EnvAiAgentService(
+                Optional.of(mockClient), envAiTools, memoryStore, knowledgeBase);
+
+        String overlong = "甲".repeat(EnvAiAgentService.MAX_QUESTION_CHARS + 1);
+        String reply = agentService.chat(1001L, "sess-1", overlong);
+
+        assertTrue(reply.contains("过长"));
+        verifyNoInteractions(mockClient);
     }
 }

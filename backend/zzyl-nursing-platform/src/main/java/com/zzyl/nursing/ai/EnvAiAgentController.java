@@ -1,21 +1,23 @@
 package com.zzyl.nursing.ai;
 
-import com.zzyl.common.annotation.Anonymous;
+import com.zzyl.common.annotation.RateLimiter;
 import com.zzyl.common.core.domain.AjaxResult;
+import com.zzyl.common.enums.LimitType;
+import com.zzyl.common.utils.SecurityUtils;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
- * Spring AI 环境助手接口（本地联调暂放行匿名访问，生产环境请移除 @Anonymous 接入鉴权）
+ * Spring AI 环境助手接口（已接入若依 JWT 鉴权、IP 限流、userId 会话归属隔离与 Nginx SSE 防缓冲响应头）
  */
-@Anonymous
 @RestController
 @RequestMapping("/ai/env-agent")
 @RequiredArgsConstructor
@@ -24,34 +26,41 @@ public class EnvAiAgentController
     private final EnvAiAgentService envAiAgentService;
 
     /**
-     * SSE 流式打字机问答接口（传 sessionId 开启 Redis 多轮记忆）
+     * POST SSE 流式打字机问答接口（问题放 JSON Body，避免进入 URL 与访问日志）
      */
-    @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter stream(
-            @RequestParam("question") String question,
-            @RequestParam(value = "sessionId", required = false) String sessionId)
+    @RateLimiter(time = 60, count = 20, limitType = LimitType.IP)
+    @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter stream(@RequestBody EnvAiChatRequestDto request, HttpServletResponse response)
     {
-        return envAiAgentService.streamChat(sessionId, question);
+        Long userId = SecurityUtils.getUserId();
+        response.setHeader("X-Accel-Buffering", "no");
+        response.setHeader("Cache-Control", "no-cache");
+        String sessionId = request != null ? request.getSessionId() : null;
+        String question = request != null ? request.getQuestion() : null;
+        return envAiAgentService.streamChat(userId, sessionId, question);
     }
 
     /**
-     * 同步问答接口（传 sessionId 开启 Redis 多轮记忆）
+     * POST 同步问答接口
      */
-    @GetMapping("/chat")
-    public AjaxResult chat(
-            @RequestParam("question") String question,
-            @RequestParam(value = "sessionId", required = false) String sessionId)
+    @RateLimiter(time = 60, count = 20, limitType = LimitType.IP)
+    @PostMapping("/chat")
+    public AjaxResult chat(@RequestBody EnvAiChatRequestDto request)
     {
-        return AjaxResult.success("操作成功", envAiAgentService.chat(sessionId, question));
+        Long userId = SecurityUtils.getUserId();
+        String sessionId = request != null ? request.getSessionId() : null;
+        String question = request != null ? request.getQuestion() : null;
+        return AjaxResult.success("操作成功", envAiAgentService.chat(userId, sessionId, question));
     }
 
     /**
-     * 清空指定会话的 Redis 多轮对话记忆
+     * 清空当前登录用户指定会话的 Redis 多轮对话记忆
      */
     @DeleteMapping("/memory/{sessionId}")
     public AjaxResult clearMemory(@PathVariable("sessionId") String sessionId)
     {
-        envAiAgentService.clearMemory(sessionId);
+        Long userId = SecurityUtils.getUserId();
+        envAiAgentService.clearMemory(userId, sessionId);
         return AjaxResult.success("已清空会话记忆");
     }
 }
