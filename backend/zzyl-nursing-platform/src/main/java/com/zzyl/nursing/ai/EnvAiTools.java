@@ -35,6 +35,7 @@ public class EnvAiTools
 {
     private static final ZoneId CHINA_ZONE = ZoneId.of("GMT+8");
     private static final int MAX_DEVICE_COUNT = 50;
+    private static final int MAX_CANDIDATE_COUNT = 10;
     private static final int MAX_ALERT_COUNT = 20;
     private static final int DEFAULT_ALERT_HOURS = 24;
     private static final int MAX_ALERT_HOURS = 168;
@@ -58,16 +59,7 @@ public class EnvAiTools
             {
                 for (Device device : devices)
                 {
-                    Map<String, Object> item = new LinkedHashMap<>();
-                    item.put("iotId", device.getIotId());
-                    item.put("deviceName", device.getDeviceName());
-                    item.put("nickname", device.getNickname());
-                    item.put("location", device.getDeviceDescription());
-                    item.put("status", device.getStatus());
-                    item.put("lastOnlineTime", device.getLastOnlineTime() != null
-                            ? device.getLastOnlineTime().toString() : null);
-                    // 安全脱敏：绝不向大模型透出 authInfo 等设备密钥字段
-                    result.add(item);
+                    result.add(toSanitizedDeviceMap(device, true));
                 }
             }
             Map<String, Object> payload = new LinkedHashMap<>();
@@ -82,7 +74,7 @@ public class EnvAiTools
         }
     }
 
-    @Tool(description = "根据设备 iotId、名称或位置关键词，查询该监测终端最新的六项实时环境指标（温度 temp、湿度 humi、PM2.5 pm25、甲醛 hcho、二氧化碳 co2、噪声 noise）")
+    @Tool(description = "根据设备 iotId、名称或位置关键词，查询该监测终端最新的六项实时环境指标（温度 temp、湿度 humi、PM2.5 pm25、甲醛 hcho、二氧化碳 co2、噪声 noise）。若匹配到多台设备，会返回 AMBIGUOUS 与候选列表，须让用户确认具体 iotId")
     public String getDeviceRealtimeMetrics(
             @ToolParam(description = "设备 iotId、设备名称或位置关键词，例如 onenet-a302-001 或 A302") String deviceKey)
     {
@@ -100,24 +92,43 @@ public class EnvAiTools
             );
             if (device == null)
             {
-                device = deviceMapper.selectOne(
+                // 嵌套 OR 条件，避免后续追加逻辑删除或租户过滤 AND 条件时优先级串掉
+                List<Device> matches = deviceMapper.selectList(
                         Wrappers.<Device>lambdaQuery()
-                                .like(Device::getDeviceName, keyword)
-                                .or()
-                                .like(Device::getNickname, keyword)
-                                .or()
-                                .like(Device::getDeviceDescription, keyword)
+                                .and(w -> w.like(Device::getDeviceName, keyword)
+                                        .or()
+                                        .like(Device::getNickname, keyword)
+                                        .or()
+                                        .like(Device::getDeviceDescription, keyword))
                                 .orderByAsc(Device::getId)
-                                .last("LIMIT 1")
+                                .last("LIMIT " + MAX_CANDIDATE_COUNT)
                 );
-            }
-            if (device == null)
-            {
-                return JSONUtil.toJsonStr(Map.of("message", "未找到匹配的监测终端: " + keyword));
+                if (CollUtil.isEmpty(matches))
+                {
+                    return JSONUtil.toJsonStr(Map.of(
+                            "matchCount", 0,
+                            "message", "未找到匹配的监测终端: " + keyword
+                    ));
+                }
+                if (matches.size() > 1)
+                {
+                    List<Map<String, Object>> candidates = new ArrayList<>(matches.size());
+                    for (Device item : matches)
+                    {
+                        candidates.add(toSanitizedDeviceMap(item, false));
+                    }
+                    Map<String, Object> ambiguous = new LinkedHashMap<>();
+                    ambiguous.put("status", "AMBIGUOUS");
+                    ambiguous.put("matchCount", matches.size());
+                    ambiguous.put("message", "匹配到多台相似设备，请向用户确认具体 iotId 或设备名称后再查询实时指标");
+                    ambiguous.put("candidates", candidates);
+                    return JSONUtil.toJsonStr(ambiguous);
+                }
+                device = matches.get(0);
             }
 
             Map<String, String> metrics = new LinkedHashMap<>();
-            String latestAlarmTime = null;
+            LocalDateTime maxAlarmTime = null;
             Object cached = redisTemplate.opsForHash().get(CacheConstants.IOT_DEVICE_LAST_DATA, device.getIotId());
             if (cached != null && StringUtils.isNotEmpty(cached.toString()))
             {
@@ -128,22 +139,24 @@ public class EnvAiTools
                             && StringUtils.isNotEmpty(item.getDataValue()))
                     {
                         metrics.put(item.getFunctionId(), item.getDataValue().trim());
-                        if (latestAlarmTime == null && item.getAlarmTime() != null)
+                        if (item.getAlarmTime() != null
+                                && (maxAlarmTime == null || item.getAlarmTime().isAfter(maxAlarmTime)))
                         {
-                            latestAlarmTime = item.getAlarmTime().toString();
+                            maxAlarmTime = item.getAlarmTime();
                         }
                     }
                 }
             }
 
             Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("matchCount", 1);
             payload.put("iotId", device.getIotId());
             payload.put("deviceName", device.getDeviceName());
             payload.put("location", device.getDeviceDescription());
             payload.put("status", device.getStatus());
             payload.put("lastOnlineTime", device.getLastOnlineTime() != null
                     ? device.getLastOnlineTime().toString() : null);
-            payload.put("latestSampleTime", latestAlarmTime);
+            payload.put("latestSampleTime", maxAlarmTime != null ? maxAlarmTime.toString() : null);
             payload.put("metrics", metrics);
             if (metrics.isEmpty())
             {
@@ -192,9 +205,9 @@ public class EnvAiTools
                     item.put("location", alert.getDeviceDescription());
                     item.put("functionId", alert.getFunctionId());
                     item.put("dataValue", alert.getDataValue());
-                    item.put("alertLevel", alert.getAlertLevel() != null && alert.getAlertLevel() >= 2 ? "L2" : "L1");
+                    item.put("alertLevel", formatAlertLevel(alert.getAlertLevel()));
                     item.put("alertReason", alert.getAlertReason());
-                    item.put("status", Integer.valueOf(1).equals(alert.getStatus()) ? "已处理" : "待处理");
+                    item.put("status", formatAlertStatus(alert.getStatus()));
                     item.put("createTime", alert.getCreateTime() != null ? alert.getCreateTime().toString() : null);
                     result.add(item);
                 }
@@ -211,5 +224,52 @@ public class EnvAiTools
             log.warn("AI 工具 getRecentAlerts 查询失败: iotId={}, hours={}, err={}", iotId, safeHours, ex.getMessage());
             return JSONUtil.toJsonStr(Map.of("error", "告警数据库暂时不可用，无法查询近期告警"));
         }
+    }
+
+    /**
+     * 安全脱敏映射：绝不向大模型透出 authInfo 等设备密钥字段
+     */
+    private Map<String, Object> toSanitizedDeviceMap(Device device, boolean includeLastOnlineTime)
+    {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("iotId", device.getIotId());
+        item.put("deviceName", device.getDeviceName());
+        item.put("nickname", device.getNickname());
+        item.put("location", device.getDeviceDescription());
+        item.put("status", device.getStatus());
+        if (includeLastOnlineTime)
+        {
+            item.put("lastOnlineTime", device.getLastOnlineTime() != null
+                    ? device.getLastOnlineTime().toString() : null);
+        }
+        return item;
+    }
+
+    static String formatAlertLevel(Integer level)
+    {
+        if (level == null)
+        {
+            return "UNKNOWN";
+        }
+        return switch (level)
+        {
+            case 1 -> "L1";
+            case 2 -> "L2";
+            default -> "L" + level;
+        };
+    }
+
+    static String formatAlertStatus(Integer status)
+    {
+        if (status == null)
+        {
+            return "未知";
+        }
+        return switch (status)
+        {
+            case 0 -> "待处理";
+            case 1 -> "已处理";
+            default -> "未知(" + status + ")";
+        };
     }
 }

@@ -106,7 +106,7 @@ class EnvAiAgentUnitTest
     }
 
     @Test
-    void getDeviceRealtimeMetrics_parsesRedisSnapshot()
+    void getDeviceRealtimeMetrics_parsesRedisSnapshotAndSelectsMaxAlarmTime()
     {
         Device dev = new Device();
         dev.setIotId("onenet-a302-001");
@@ -117,7 +117,7 @@ class EnvAiAgentUnitTest
         String snapshotJson = """
                 [
                   {"functionId":"temp","dataValue":"24.5","alarmTime":"2027-01-01T09:50:00"},
-                  {"functionId":"hcho","dataValue":"0.12","alarmTime":"2027-01-01T09:50:00"}
+                  {"functionId":"hcho","dataValue":"0.12","alarmTime":"2027-01-01T09:55:00"}
                 ]
                 """;
 
@@ -128,10 +128,44 @@ class EnvAiAgentUnitTest
 
         String json = envAiTools.getDeviceRealtimeMetrics("A302");
         JSONObject obj = JSONUtil.parseObj(json);
+        assertEquals(1, obj.getInt("matchCount"));
         assertEquals("onenet-a302-001", obj.getStr("iotId"));
+        assertEquals("2027-01-01T09:55", obj.getStr("latestSampleTime"), "应取最大 alarmTime 而不是第一条");
         JSONObject metrics = obj.getJSONObject("metrics");
         assertEquals("24.5", metrics.getStr("temp"));
         assertEquals("0.12", metrics.getStr("hcho"));
+    }
+
+    @Test
+    void getDeviceRealtimeMetrics_returnsAmbiguousCandidatesWhenMultipleDevicesMatch()
+    {
+        Device d1 = new Device();
+        d1.setIotId("dev-001");
+        d1.setDeviceName("客厅传感器-主卧侧");
+        d1.setDeviceDescription("客厅东");
+        d1.setStatus("ONLINE");
+        d1.setAuthInfo("SECRET_KEY_1");
+
+        Device d2 = new Device();
+        d2.setIotId("dev-002");
+        d2.setDeviceName("客厅传感器-阳台侧");
+        d2.setDeviceDescription("客厅西");
+        d2.setStatus("OFFLINE");
+        d2.setAuthInfo("SECRET_KEY_2");
+
+        when(deviceMapper.selectOne(any(Wrapper.class))).thenReturn(null);
+        when(deviceMapper.selectList(any(Wrapper.class))).thenReturn(List.of(d1, d2));
+
+        String json = envAiTools.getDeviceRealtimeMetrics("客厅");
+        assertFalse(json.contains("SECRET_KEY"));
+        assertFalse(json.contains("authInfo"));
+
+        JSONObject obj = JSONUtil.parseObj(json);
+        assertEquals("AMBIGUOUS", obj.getStr("status"));
+        assertEquals(2, obj.getInt("matchCount"));
+        assertEquals(2, obj.getJSONArray("candidates").size());
+        assertEquals("dev-001", obj.getJSONArray("candidates").getJSONObject(0).getStr("iotId"));
+        assertEquals("dev-002", obj.getJSONArray("candidates").getJSONObject(1).getStr("iotId"));
     }
 
     @Test
@@ -207,5 +241,32 @@ class EnvAiAgentUnitTest
         String ragContext = knowledgeBase.buildRagContext("A302甲醛超标到0.12怎么办", 3);
         assertTrue(ragContext.contains("0.08 mg/m³"));
         assertTrue(ragContext.contains("ZE08-CH2O"));
+        assertTrue(ragContext.contains("1小时平均"));
+    }
+
+    @Test
+    void knowledgeBase_separatesGbStandardFromPlatformNoiseRule()
+    {
+        EnvStandardKnowledgeBase.KnowledgeChunk co2 = knowledgeBase.retrieveTopK("CO2浓度多少超标", 1).get(0);
+        assertEquals("co2", co2.id());
+        assertEquals("1小时平均", co2.averagingWindow());
+        assertFalse(co2.content().contains("日均值"));
+
+        EnvStandardKnowledgeBase.KnowledgeChunk pm25 = knowledgeBase.retrieveTopK("PM2.5雾霾标准", 1).get(0);
+        assertEquals("pm25", pm25.id());
+        assertEquals("24小时平均", pm25.averagingWindow());
+
+        EnvStandardKnowledgeBase.KnowledgeChunk temp = knowledgeBase.retrieveTopK("室内温度标准", 1).get(0);
+        assertTrue(temp.content().contains("22～28℃"));
+        assertTrue(temp.content().contains("16～24℃"));
+
+        EnvStandardKnowledgeBase.KnowledgeChunk humi = knowledgeBase.retrieveTopK("室内湿度标准", 1).get(0);
+        assertTrue(humi.content().contains("40%～80%RH"));
+        assertTrue(humi.content().contains("30%～60%RH"));
+
+        EnvStandardKnowledgeBase.KnowledgeChunk noise = knowledgeBase.retrieveTopK("噪声分贝超标", 1).get(0);
+        assertEquals("noise", noise.id());
+        assertEquals("平台告警", noise.thresholdType());
+        assertTrue(noise.content().contains("不属于 GB/T 18883-2022"));
     }
 }
